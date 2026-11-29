@@ -7,6 +7,7 @@ is logged by error type and never changes the run's outcome.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -32,6 +33,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _log(event: dict[str, str]) -> None:
+    with contextlib.suppress(
+        Exception
+    ):  # a closed stderr must not change the run either
+        print(json.dumps(event), file=sys.stderr)
+
+
 def _open(request: urllib.request.Request, timeout: float) -> Any:
     return urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout)
 
@@ -45,15 +53,7 @@ def post(
         return
     try:
         if urllib.parse.urlsplit(url).scheme != "https":
-            print(
-                json.dumps(
-                    {
-                        "event": "heartbeat.refused",
-                        "reason": "MONITOR_URL must be https",
-                    }
-                ),
-                file=sys.stderr,
-            )
+            _log({"event": "heartbeat.refused", "reason": "MONITOR_URL must be https"})
             return
         request = urllib.request.Request(
             f"{url.rstrip('/')}/heartbeat/{job}",
@@ -68,7 +68,4 @@ def post(
         with _open(request, TIMEOUT):
             pass
     except Exception as exc:  # noqa: BLE001 - a lost heartbeat never changes the run
-        print(
-            json.dumps({"event": "heartbeat.failed", "error": type(exc).__name__}),
-            file=sys.stderr,
-        )
+        _log({"event": "heartbeat.failed", "error": type(exc).__name__})

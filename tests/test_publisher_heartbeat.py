@@ -105,3 +105,27 @@ def test_main_crash_reports_and_reraises(
     with pytest.raises(ValueError, match="not json"):
         publisher.main([])
     assert sent == [("decisions-publisher", False, ["crash"])]
+
+
+def test_main_db_config_exit_reports_config(
+    monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    def no_db(argv: Any) -> Any:
+        raise SystemExit("set DECISIONS_DATABASE_URL")
+
+    monkeypatch.setattr(publisher, "_main", no_db)
+    with pytest.raises(SystemExit):
+        publisher.main([])
+    assert sent == [("decisions-publisher", False, ["config"])]
+
+
+def test_main_help_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    def helped(argv: Any) -> Any:
+        raise SystemExit(0)
+
+    monkeypatch.setattr(publisher, "_main", helped)
+    with pytest.raises(SystemExit):
+        publisher.main(["--help"])
+    assert sent == []

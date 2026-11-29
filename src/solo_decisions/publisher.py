@@ -101,7 +101,10 @@ def main(argv: list[str] | None = None) -> int:
     job = "decisions-publisher"  # the Railway service name
     try:
         code, failed = _main(argv)
-    except SystemExit:
+    except SystemExit as exc:
+        # A missing or bad DB setting (default_cluster) or a bad argument exits here; --help exits 0.
+        if exc.code not in (None, 0):
+            _heartbeat.post(job, False, ["config"])
         raise
     except Exception:
         _heartbeat.post(job, False, ["crash"])
