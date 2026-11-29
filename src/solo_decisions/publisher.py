@@ -96,6 +96,21 @@ def publish_pending(
 
 
 def main(argv: list[str] | None = None) -> int:
+    from solo_decisions import _heartbeat
+
+    job = "decisions-publisher"  # the Railway service name
+    try:
+        code, failed = _main(argv)
+    except SystemExit:
+        raise
+    except Exception:
+        _heartbeat.post(job, False, ["crash"])
+        raise
+    _heartbeat.post(job, code == 0, failed)
+    return code
+
+
+def _main(argv: list[str] | None) -> tuple[int, list[str]]:
     from solo_decisions.db import default_cluster
     from solo_decisions.platform import HttpPlatform
 
@@ -108,11 +123,11 @@ def main(argv: list[str] | None = None) -> int:
     url = os.environ.get("EMPIRE_PLATFORM_URL")
     if not token or not url:
         print("set DECISIONS_PUBLISHER_TOKEN and EMPIRE_PLATFORM_URL", file=sys.stderr)
-        return 2
+        return 2, ["config"]
     with default_cluster().connect("decisions_publisher") as conn:
         counts = publish_pending(conn, HttpPlatform(url), token, limit=args.batch)
     print(json.dumps({"event": "decisions.publish", **counts}))
-    return 1 if counts["failed"] else 0
+    return (1, ["publish"]) if counts["failed"] else (0, [])
 
 
 if __name__ == "__main__":

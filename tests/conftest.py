@@ -191,3 +191,10 @@ def create_decision(
 def superuser(cluster: LocalCluster, query: str, params: Any = ()) -> list[Any]:
     with cluster.connect("postgres", "decisions") as conn:
         return conn.execute(query, params).fetchall()
+
+
+@pytest.fixture(autouse=True)
+def _no_live_heartbeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A shell with the real MONITOR_URL / HEARTBEAT_TOKEN must never post test runs to the live Worker.
+    monkeypatch.delenv("MONITOR_URL", raising=False)
+    monkeypatch.delenv("HEARTBEAT_TOKEN", raising=False)
