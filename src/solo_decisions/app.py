@@ -240,9 +240,16 @@ class DecisionList(BaseModel):
     items: list[Decision]
 
 
+class Receipt(BaseModel):
+    """What a write returns to a caller who may write but not read (no stored values)."""
+
+    id: int
+    version: int | None = None
+
+
 class UpsertResult(BaseModel):
     outcome: Literal["created", "refreshed", "unchanged"]
-    decision: Decision
+    decision: Decision | Receipt
 
 
 class DecisionEvent(BaseModel):
@@ -299,7 +306,7 @@ class ReviewList(BaseModel):
 
 class ReviewResult(BaseModel):
     outcome: Literal["created", "updated", "unchanged"]
-    review: Review
+    review: Review | Receipt
 
 
 class Stats(BaseModel):
@@ -419,6 +426,28 @@ def create_app(
             if not_found:
                 raise HTTPException(status_code=404, detail={"error": "not_found"})
             raise HTTPException(status_code=403, detail={"error": "deny"})
+
+    def readable(caller: Principal, resource_id: str) -> bool:
+        """May the caller read this decision? Asked after a committed write, so a refusal or an
+        outage only makes the answer smaller (a Receipt), never turns the write into an error."""
+        try:
+            return platform.decide(
+                caller.token,
+                caller.channel,
+                Action("decisions.decision:read", "decision", resource_id),
+            )
+        except (Denied, PlatformUnavailable):
+            return False
+
+    def shown(caller: Principal, row: dict[str, Any]) -> Decision | Receipt:
+        if readable(caller, str(row["id"])):
+            return Decision(**row)
+        return Receipt(id=row["id"], version=row["version"])
+
+    def shown_review(caller: Principal, row: dict[str, Any]) -> Review | Receipt:
+        if readable(caller, str(row["decision_id"])):
+            return Review(**row)
+        return Receipt(id=row["id"], version=row["version"])
 
     def write(
         caller: Principal,
@@ -927,13 +956,13 @@ def create_app(
         with bound(caller) as conn:
             return Decision(**load(conn, decision_id))
 
-    @app.post("/v1/decisions", status_code=201, response_model=Decision)
+    @app.post("/v1/decisions", status_code=201, response_model=Decision | Receipt)
     def create(
         body: DecisionCreate,
         caller: Caller,
         background: BackgroundTasks,
         idempotency_key: Annotated[str | None, Header()] = None,
-    ) -> Decision:
+    ) -> Decision | Receipt:
         data = values(body, body.model_fields_set | {"title", "decision"})
         permission, extra, data = permissions_for(None, data, body.event)
         reserved = reserve(caller, idempotency_key) if idempotency_key else None
@@ -964,7 +993,7 @@ def create_app(
             caller, op, precheck=(permission, "new"), idempotency_key=idempotency_key
         )
         publish_soon(background, caller)
-        return Decision(**row)
+        return shown(caller, row)
 
     @app.put("/v1/decisions/dedupe/{key}", response_model=UpsertResult)
     def upsert(
@@ -1021,15 +1050,15 @@ def create_app(
             caller, op, precheck=("decisions.decision:write", f"key:{key}")
         )
         publish_soon(background, caller)
-        return UpsertResult(outcome=outcome, decision=Decision(**row))
+        return UpsertResult(outcome=outcome, decision=shown(caller, row))
 
-    @app.patch("/v1/decisions/{decision_id}", response_model=Decision)
+    @app.patch("/v1/decisions/{decision_id}", response_model=Decision | Receipt)
     def update(
         decision_id: int,
         body: DecisionUpdate,
         caller: Caller,
         background: BackgroundTasks,
-    ) -> Decision:
+    ) -> Decision | Receipt:
         names = body.model_fields_set - {"expected_version", "event"}
         requested = values(body, names)
         first = (
@@ -1069,7 +1098,7 @@ def create_app(
 
         row = write(caller, op, precheck=(first, str(decision_id)))
         publish_soon(background, caller)
-        return Decision(**row)
+        return shown(caller, row)
 
     @app.delete("/v1/decisions/{decision_id}", status_code=204)
     def delete(decision_id: int, caller: Caller, background: BackgroundTasks) -> None:
@@ -1092,9 +1121,11 @@ def create_app(
     @app.post(
         "/v1/decisions/{decision_id}/events",
         status_code=201,
-        response_model=DecisionEvent,
+        response_model=DecisionEvent | Receipt,
     )
-    def add_event(decision_id: int, body: EventIn, caller: Caller) -> DecisionEvent:
+    def add_event(
+        decision_id: int, body: EventIn, caller: Caller
+    ) -> DecisionEvent | Receipt:
         if (
             body.event_type in STATE_EVENTS
         ):  # state changes go through PATCH, with their permissions
@@ -1119,9 +1150,12 @@ def create_app(
                 event,
             )
 
-        return DecisionEvent(
-            **write(caller, op, precheck=("decisions.decision:write", str(decision_id)))
+        event = write(
+            caller, op, precheck=("decisions.decision:write", str(decision_id))
         )
+        if readable(caller, str(decision_id)):
+            return DecisionEvent(**event)
+        return Receipt(id=event["id"])  # the event carries the decision's status
 
     @app.get("/v1/decisions/{decision_id}/events", response_model=EventList)
     def decision_events(
@@ -1277,10 +1311,12 @@ def create_app(
         outcome, row = write(
             caller, op, precheck=("decisions.review:write", str(decision_id))
         )
-        return ReviewResult(outcome=outcome, review=Review(**row))
+        return ReviewResult(outcome=outcome, review=shown_review(caller, row))
 
-    @app.patch("/v1/decision-reviews/{review_id}", response_model=Review)
-    def update_review(review_id: int, body: ReviewUpdate, caller: Caller) -> Review:
+    @app.patch("/v1/decision-reviews/{review_id}", response_model=Review | Receipt)
+    def update_review(
+        review_id: int, body: ReviewUpdate, caller: Caller
+    ) -> Review | Receipt:
         data = review_values(body, body.model_fields_set)
 
         def op(work: Work) -> Plan:
@@ -1328,7 +1364,7 @@ def create_app(
                 raise HTTPException(status_code=404, detail={"error": "not_found"})
             return "decisions.review:write", str(found["decision_id"])
 
-        return Review(**write(caller, op, precheck=precheck_target()))
+        return shown_review(caller, write(caller, op, precheck=precheck_target()))
 
     return app
 
