@@ -184,7 +184,8 @@ class HostedCluster:
                 f"no connection URL for {role}: set DECISIONS_DB_URL_{key.upper()}"
             )
         # Short connect timeout; Neon wakes a suspended compute within a few seconds.
-        return psycopg.connect(self.urls[key], connect_timeout=15, **kwargs)
+        kwargs.setdefault("connect_timeout", 15)
+        return psycopg.connect(self.urls[key], **kwargs)
 
 
 def default_cluster() -> LocalCluster | HostedCluster:
