@@ -345,11 +345,20 @@ class Plan:
     result: Any
 
 
+# Every table the API reads, in one statement that fetches no rows.
+READINESS_SQL = (
+    "(SELECT 1 FROM decisions.records LIMIT 0)"
+    " UNION ALL (SELECT 1 FROM decisions.events LIMIT 0)"
+    " UNION ALL (SELECT 1 FROM decisions.reviews LIMIT 0)"
+)
+
+
 def create_app(
     connect: Callable[[], psycopg.Connection[Any]],
     verifier: TokenVerifier,
     platform: Platform,
     publisher_token: Callable[[], str | None] = lambda: None,
+    readiness_connect: Callable[[], psycopg.Connection[Any]] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Decisions API", version="1.0.0", description=__doc__)
 
@@ -863,6 +872,26 @@ def create_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    connect_probe = readiness_connect or connect
+
+    @app.get("/readyz", responses={503: {"description": "Database unavailable"}})
+    def ready(response: Response) -> dict[str, str]:
+        """200 when the API role reaches this cell's tables, 503 when not; reads no rows and says nothing else.
+
+        It wakes a sleeping database: the uptime monitor stays on /health, only the weekly quality check asks this.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            with connect_probe() as conn, conn.transaction():
+                conn.execute("SET TRANSACTION READ ONLY")
+                conn.execute("SET LOCAL statement_timeout = '2s'")
+                conn.execute(READINESS_SQL)
+        except (psycopg.Error, SystemExit):
+            # SystemExit: HostedCluster has no URL for the role. Neither reason reaches the caller.
+            response.status_code = 503
+            return {"status": "not_ready"}
+        return {"status": "ready"}
 
     @app.get("/v1/decisions", response_model=DecisionList)
     def list_decisions(
@@ -1399,6 +1428,7 @@ def main() -> None:
         ),
         HttpPlatform(platform_url),
         publisher_token=lambda: os.environ.get("DECISIONS_PUBLISHER_TOKEN") or None,
+        readiness_connect=lambda: cluster.connect("decisions_api", connect_timeout=5),
     )
     gateway.install(app, through_gateway)
     uvicorn.run(
