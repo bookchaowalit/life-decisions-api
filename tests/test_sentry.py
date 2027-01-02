@@ -1,8 +1,6 @@
 import importlib
 import sys
 
-import pytest
-
 from solo_decisions import _sentry
 
 
@@ -19,7 +17,7 @@ def test_no_dsn_is_a_noop(monkeypatch):
 
 
 def test_dsn_initialises_errors_only_without_pii(monkeypatch, capsys):
-    sentry_sdk = pytest.importorskip("sentry_sdk")
+    sentry_sdk = importlib.import_module("sentry_sdk")
     calls, tags = [], {}
     monkeypatch.setattr(sentry_sdk, "init", lambda **kw: calls.append(kw))
     monkeypatch.setattr(
@@ -44,7 +42,7 @@ def test_dsn_initialises_errors_only_without_pii(monkeypatch, capsys):
 
 
 def test_real_sdk_installed():
-    pytest.importorskip("sentry_sdk")
+    # A hard dependency: a missing SDK must fail here, not skip.
     assert importlib.import_module("sentry_sdk")
 
 
